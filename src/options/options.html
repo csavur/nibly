@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Nibly settings</title>
     <link rel="icon" href="../../icons/icon-32.png" />
+    <link rel="stylesheet" href="../ui.css" />
     <link rel="stylesheet" href="options.css" />
     <script src="../diff.js"></script>
     <script type="module" src="options.js"></script>
@@ -133,7 +134,7 @@
           <span class="step">2</span>
           <div>
             <h2 id="tryTitle">Use it anywhere</h2>
-            <p class="sub">Select text on any page, right-click, and choose <b>Nibly</b>.</p>
+            <p class="sub">Select text on any page, right-click, and choose <b>Nibly</b>. Or click the Nibly icon in the toolbar to fix text you type.</p>
           </div>
         </div>
 
@@ -157,6 +158,7 @@
             <dl>
               <div><dt>Fix and review</dt><dd id="kbdFix"></dd></div>
               <div><dt>Rewrite</dt><dd id="kbdRewrite"></dd></div>
+              <div><dt>Open Nibly</dt><dd id="kbdPopup"></dd></div>
             </dl>
             <button type="button" id="editShortcuts" class="link small">Change shortcuts</button>
           </div>
@@ -197,6 +199,16 @@
           </span>
           <input id="preview" type="checkbox" role="switch" class="switch" />
         </label>
+
+        <div class="button-sites">
+          <span class="switch-title">Nibly button</span>
+          <span class="hint">
+            Shows Fix and Rewrite next to text you select in a text box. Handy on sites where right-click doesn't
+            show Nibly, like Outlook. To turn it on for a site, open the site, click the Nibly icon in the toolbar
+            and switch on <b>Nibly button</b>.
+          </span>
+          <ul id="siteList" class="site-list"></ul>
+        </div>
 
         <details class="advanced instructions">
           <summary>Customize instructions</summary>

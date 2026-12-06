@@ -27,10 +27,12 @@ You registered with a personal Google account. That works, but note:
 
 ## Each release
 
-1. Bump `version` in `manifest.json`.
+For an update of the existing item, run `scripts/chrome-web-store-update.sh`: it runs the tests, builds the zip, and walks you through the dashboard, putting each text from this guide on the clipboard. By hand:
+
+1. Bump `version` in `manifest.json` (and `package.json`).
 2. `npm test && npm run package`
-3. Dashboard → **New item** (first time) or the item → **Package → Upload new package** → upload `dist/nibly-<version>.zip`.
-4. Fill in or review the tabs below, then **Submit for review**. Reviews typically take from a few hours to a few days; the first submission is usually the slowest.
+3. Dashboard → **New item** (first time) or the item → **Package → Upload new package** → upload `dist/nibly-<version>.zip`. The store won't take a new package while a review is pending: wait for it, or cancel it and resubmit.
+4. Fill in or review the tabs below (paste the description and permission justifications again whenever they changed), then **Submit for review**. Reviews typically take from a few hours to a few days; the first submission is usually the slowest.
 
 ## Store listing tab
 
@@ -52,6 +54,10 @@ Select text anywhere - in Gmail, Outlook, a form, any text box - right-click, an
 • Rewrite - makes it clearer, more concise and more professional
 
 Press Enter and the result replaces your selection in place, with one-click Undo. Keyboard shortcuts: Alt+Shift+F to fix, Alt+Shift+R to rewrite (Ctrl+Shift+F / Ctrl+Shift+R on Mac).
+
+Or click the Nibly icon in the toolbar, type or paste any text, and copy the fixed or rewritten version.
+
+On sites where right-click doesn't show Nibly (like Outlook on the web), turn on the Nibly button for that site: Fix and Rewrite appear right next to the text you select.
 
 BRING YOUR OWN AI
 • Your ChatGPT plan (Go, Plus, Pro, Business) - just sign in, no API key
@@ -91,11 +97,11 @@ Fix or rewrite text the user selects, using an AI provider the user configures.
 
 | Permission | Justification |
 | --- | --- |
-| `contextMenus` | Adds "Fix and review" and "Rewrite" entries to the right-click menu shown when text is selected. This is the extension's only entry point. |
-| `activeTab` | When the user clicks a Nibly menu entry, gives temporary access to that tab so the extension can read the selected text and replace it with the result. No access to any tab without that click. |
-| `scripting` | Injects the small script that reads the selection, shows progress, and inserts the result into the tab the user invoked the extension on (together with activeTab). |
+| `contextMenus` | Adds "Fix and review" and "Rewrite" entries to the right-click menu shown when text is selected. This is the main way to use the extension; keyboard shortcuts, the toolbar popup and the optional Nibly button are the others. |
+| `activeTab` | When the user clicks a Nibly menu entry, presses a Nibly shortcut or opens the toolbar popup, gives temporary access to that tab so the extension can read the selected text and replace it with the result (the popup only reads the tab's address, to offer the Nibly button for that site). No access to any tab without that action. |
+| `scripting` | Injects the small script that reads the selection, shows progress, and inserts the result into the tab the user invoked the extension on (together with activeTab). Also registers the Nibly button script on the sites where the user turned the button on. |
 | `storage` | Saves the user's settings (provider, model, API key, custom instructions) locally. |
-| Optional host permissions (`https://*/*`, `http://*/*`) | Users choose their own AI provider, including self-hosted and local servers (e.g. `http://localhost:11434` for Ollama) whose address cannot be known in advance. Access is requested at runtime only for the single origin the user enters, when they click Connect in the settings page. For "Continue with ChatGPT", access is requested for `auth.openai.com` (sign-in), `api.openai.com` (requests) and `127.0.0.1` (OpenAI's sign-in redirect target, read to complete sign-in). Nothing is granted at install. |
+| Optional host permissions (`https://*/*`, `http://*/*`) | Users choose their own AI provider, including self-hosted and local servers (e.g. `http://localhost:11434` for Ollama) whose address cannot be known in advance. Access is requested at runtime only for the single origin the user enters, when they click Connect in the settings page. For "Continue with ChatGPT", access is requested for `auth.openai.com` (sign-in), `api.openai.com` (requests) and `127.0.0.1` (OpenAI's sign-in redirect target, read to complete sign-in). When the user switches on the Nibly button for a site in the toolbar popup, access is requested for that one site, so the button can appear next to text selected there; switching it off gives the access back. Nothing is granted at install. |
 
 **Remote code:** No, I am not using remote code. (All JavaScript is in the package. Network calls only send text to the user's AI API and receive text back.)
 

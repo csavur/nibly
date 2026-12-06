@@ -1,9 +1,10 @@
-// Service worker: owns the context menu and shortcuts, talks to the AI provider, and drives the
-// in-page UI (content.js) and the settings page's "Try it" box.
+// Service worker: owns the context menu, shortcuts and the Nibly button, talks to the AI provider,
+// and drives the in-page UI (content.js), the toolbar popup and the settings page's "Try it" box.
 
-import { CHATGPT, ChatGptAuthError, getAccessToken } from "./chatgpt-auth.js";
+import { CHATGPT, CHATGPT_ORIGINS, ChatGptAuthError, getAccessToken } from "./chatgpt-auth.js";
 import { complete, listModels, LlmError, TRANSIENT_PLAN_ERRORS } from "./llm.js";
-import { activeConnection, loadSettings, originPattern } from "./settings.js";
+import { activeConnection, loadSettings, originPattern, PROVIDERS } from "./settings.js";
+import { BUTTON_SCRIPT_FILE, BUTTON_SCRIPT_ID, BUTTON_SITES_KEY, loadButtonSites, setButtonSite, siteOf, sitePattern } from "./sites.js";
 
 /** What the AI can do with the text. */
 const ACTION_IDS = new Set(["fix", "rewrite"]);
@@ -20,6 +21,8 @@ const ENTRIES = {
 const MENU_PARENT = "nibly";
 const MENU_SETTINGS = "nibly:settings";
 const PROGRESS_INTERVAL_MS = 120;
+/** chrome.storage.session key holding the toolbar popup's current job (see src/popup/popup.js). */
+const POPUP_JOB_KEY = "popupJob";
 
 // ---------------------------------------------------------------------------------------------
 // Setup
@@ -34,9 +37,8 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   chrome.contextMenus.create({ id: MENU_SETTINGS, parentId: MENU_PARENT, title: "Settings…", contexts: ["selection"] });
 
   if (reason === chrome.runtime.OnInstalledReason.INSTALL) chrome.runtime.openOptionsPage();
+  syncButtonScript();
 });
-
-chrome.action.onClicked.addListener(() => chrome.runtime.openOptionsPage());
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === MENU_SETTINGS) return void chrome.runtime.openOptionsPage();
@@ -45,11 +47,12 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 });
 
 // Keyboard shortcuts (configurable at chrome://extensions/shortcuts). Like the menu, a shortcut
-// grants activeTab for the current tab. Optional chaining: if the browser doesn't expose the
-// commands API, the rest of the extension must still start.
-chrome.commands?.onCommand.addListener((command, tab) => {
+// grants activeTab for the current tab. Unlike the menu, it doesn't say which frame the selection
+// is in, so look for it. Optional chaining: if the browser doesn't expose the commands API, the
+// rest of the extension must still start.
+chrome.commands?.onCommand.addListener(async (command, tab) => {
   if (!tab?.id) return;
-  runEntry(command.replace(/-selection$/, ""), tab.id, 0, "shortcut");
+  runEntry(command.replace(/-selection$/, ""), tab.id, await selectionFrameId(tab.id), "shortcut");
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -59,6 +62,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type.startsWith("nibly:")) {
     if (sender.tab?.id === undefined) return false;
     if (msg.type === "nibly:openSettings") chrome.runtime.openOptionsPage();
+    if (msg.type === "nibly:run" && ACTION_IDS.has(msg.actionId)) {
+      runEntry(msg.actionId, sender.tab.id, sender.frameId ?? 0, "button"); // the Nibly button
+    }
     if (msg.type === "nibly:retry" && ACTION_IDS.has(msg.actionId) && typeof msg.text === "string") {
       processJob({
         tabId: sender.tab.id,
@@ -69,6 +75,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         review: msg.review === true,
       });
     }
+    return false;
+  }
+
+  // The rest comes only from Nibly's own pages (popup, settings), never from scripts in web pages.
+  if (!sender.url?.startsWith(chrome.runtime.getURL(""))) return false;
+
+  // From the toolbar popup. The job runs here, not in the popup, so it finishes even if the popup
+  // closes; the popup shows the job's state from session storage.
+  if (msg.type === "popup:run" && ACTION_IDS.has(msg.actionId) && typeof msg.text === "string") {
+    runPopupJob(msg.actionId, msg.text);
+    return false;
+  }
+  // From the popup or the settings page: turn the Nibly button on or off for a site.
+  if (msg.type === "buttonSite:set" && typeof msg.site === "string" && siteOf(msg.site) === msg.site) {
+    setButtonSiteChoice(msg.site, msg.on === true).catch((err) => console.error("Nibly:", err));
     return false;
   }
 
@@ -94,9 +115,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 // Fix / Rewrite
 
 /**
- * Run a menu entry or shortcut.
+ * Run a menu entry, shortcut or Nibly button.
  * @param {string} entryId  key of ENTRIES
- * @param {number} tabId @param {number} frameId @param {"menu" | "shortcut"} via
+ * @param {number} tabId @param {number} frameId @param {Via} via
+ * @typedef {"menu" | "shortcut" | "button"} Via
  */
 function runEntry(entryId, tabId, frameId, via) {
   const entry = ENTRIES[entryId];
@@ -109,7 +131,7 @@ function runEntry(entryId, tabId, frameId, via) {
  * @param {string} actionId
  * @param {number} tabId
  * @param {number} frameId
- * @param {"menu" | "shortcut"} via
+ * @param {Via} via
  * @param {{review?: boolean}} [opts]  review: show the review panel even if auto-replace is on
  */
 async function runAction(actionId, tabId, frameId, via, { review = false } = {}) {
@@ -129,7 +151,7 @@ async function runAction(actionId, tabId, frameId, via, { review = false } = {})
     { frameId },
   );
   if (!captured?.ok || !captured.text) {
-    const how = via === "shortcut" ? "then press the shortcut again" : "then right-click it";
+    const how = { shortcut: "then press the shortcut again", button: "then click Fix or Rewrite", menu: "then right-click it" }[via];
     await chrome.tabs.sendMessage(
       tabId,
       { type: "error", jobId: null, title: "Nothing selected", message: `Select the text you want to change, ${how}.` },
@@ -138,6 +160,46 @@ async function runAction(actionId, tabId, frameId, via, { review = false } = {})
     return;
   }
   await processJob({ tabId, frameId, jobId, actionId, text: captured.text, review, settings });
+}
+
+/**
+ * The frame whose selection a shortcut should act on: the focused frame with a non-empty selection.
+ * Editors in an embedded frame (an iframe) would otherwise be missed, since the shortcut event
+ * doesn't name a frame. Falls back to the top frame.
+ * @param {number} tabId
+ */
+async function selectionFrameId(tabId) {
+  /** @type {chrome.scripting.InjectionResult<{selected: boolean, focused: boolean, inChild: boolean}>[]} */
+  let results;
+  try {
+    // Frames Nibly may not access are skipped.
+    results = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: probeSelection });
+  } catch {
+    return 0; // the page can't be scripted at all; runAction reports that
+  }
+  const hits = results.filter((r) => r.result?.selected);
+  const best = hits.find((r) => r.result.focused && !r.result.inChild) ?? hits.find((r) => r.result.focused) ?? hits[0];
+  return best?.frameId ?? 0;
+}
+
+/** Runs in each frame (serialized by executeScript: self-contained, no outer references). */
+function probeSelection() {
+  let el = document.activeElement;
+  while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+  let selected = false;
+  if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
+    try {
+      selected = (el.selectionEnd ?? 0) > (el.selectionStart ?? 0);
+    } catch {
+      selected = false; // input types without a text selection
+    }
+  }
+  if (!selected) {
+    const sel = getSelection();
+    selected = !!sel && !sel.isCollapsed && sel.toString().trim() !== "";
+  }
+  const inChild = el instanceof HTMLIFrameElement || el?.localName === "frame";
+  return { selected, focused: document.hasFocus(), inChild };
 }
 
 /**
@@ -189,6 +251,118 @@ async function transform(settings, actionId, text, onDelta) {
   if (!cleaned) throw new LlmError("The AI returned an empty reply.", { actions: ["retry"] });
   return cleaned;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Toolbar popup
+
+/**
+ * Fix or rewrite text typed in the popup. State goes to session storage: the popup renders it and
+ * can close and reopen at any time. A newer job replaces an older one; the older one's result is dropped.
+ * @param {"fix" | "rewrite"} actionId @param {string} text
+ */
+async function runPopupJob(actionId, text) {
+  const id = crypto.randomUUID();
+  const input = text.trim();
+  latestPopupJob = id;
+  // Writes go through one queue so a late progress update can never overwrite the final state.
+  let writes = Promise.resolve();
+  let finished = false;
+  /** @param {object} state */
+  const save = (state) => {
+    writes = writes
+      .then(() => latestPopupJob === id && chrome.storage.session.set({ [POPUP_JOB_KEY]: { id, actionId, input, ...state } }))
+      .catch(() => {});
+    return writes;
+  };
+  save({ status: "busy", progress: "" });
+
+  let lastProgress = 0;
+  const onDelta = (/** @type {string} */ soFar) => {
+    const now = Date.now();
+    if (finished || now - lastProgress < PROGRESS_INTERVAL_MS * 2) return;
+    lastProgress = now;
+    save({ status: "busy", progress: stripTextTags(soFar) });
+  };
+  try {
+    const settings = await loadSettings();
+    const result = await withKeepAlive(() => transform(settings, actionId, input, onDelta));
+    finished = true;
+    await save({ status: "done", result });
+  } catch (err) {
+    finished = true;
+    await save({ status: "error", error: { message: userMessage(err), link: err?.link, actions: errorActions(err) } });
+  }
+}
+
+/** Id of the newest popup job; only it may write its state. */
+let latestPopupJob = "";
+
+// ---------------------------------------------------------------------------------------------
+// The Nibly button (src/selection-button.js) on sites the user turned it on for
+
+let buttonSync = Promise.resolve();
+
+/** Register the button script for exactly the chosen sites Nibly still has access to. Serialized. */
+function syncButtonScript() {
+  buttonSync = buttonSync.then(doSyncButtonScript).catch((err) => console.error("Nibly: button sync", err));
+  return buttonSync;
+}
+
+async function doSyncButtonScript() {
+  const matches = [];
+  for (const site of await loadButtonSites()) {
+    if (await chrome.permissions.contains({ origins: [sitePattern(site)] })) matches.push(sitePattern(site));
+  }
+  const registered = await chrome.scripting.getRegisteredContentScripts({ ids: [BUTTON_SCRIPT_ID] });
+  const before = new Set(registered[0]?.matches ?? []);
+  if (!matches.length) {
+    if (registered.length) await chrome.scripting.unregisterContentScripts({ ids: [BUTTON_SCRIPT_ID] });
+    return;
+  }
+  const script = { id: BUTTON_SCRIPT_ID, matches, js: [BUTTON_SCRIPT_FILE], allFrames: true, runAt: /** @type {const} */ ("document_idle") };
+  if (registered.length) await chrome.scripting.updateContentScripts([script]);
+  else await chrome.scripting.registerContentScripts([{ ...script, persistAcrossSessions: true }]);
+
+  // Registration only affects pages loaded from now on: add the button to open tabs of new sites.
+  const added = matches.filter((m) => !before.has(m));
+  if (!added.length) return;
+  for (const tab of await chrome.tabs.query({ url: added })) {
+    if (tab.id === undefined) continue;
+    chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: [BUTTON_SCRIPT_FILE] }).catch(() => {});
+  }
+}
+
+/**
+ * Turn the button on or off for a site. Turning on, the popup asks for access to the site itself (that
+ * needs the click); turning off gives the access back unless an AI provider setting uses the same host.
+ * @param {string} site @param {boolean} on
+ */
+async function setButtonSiteChoice(site, on) {
+  await setButtonSite(site, on);
+  if (on) return;
+  const pattern = sitePattern(site);
+  if (!(await originsInUse()).has(pattern)) await chrome.permissions.remove({ origins: [pattern] }).catch(() => {});
+}
+
+/** Host access patterns the provider settings rely on. */
+async function originsInUse() {
+  const settings = await loadSettings();
+  const inUse = new Set(CHATGPT_ORIGINS);
+  for (const [id, cfg] of Object.entries(settings.providerConfig)) {
+    try {
+      inUse.add(originPattern(cfg.baseUrl || PROVIDERS[id].baseUrl));
+    } catch {
+      // no or invalid address: nothing to keep
+    }
+  }
+  return inUse;
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes[BUTTON_SITES_KEY]) syncButtonScript();
+});
+chrome.permissions.onAdded.addListener(() => syncButtonScript());
+chrome.permissions.onRemoved.addListener(() => syncButtonScript());
 
 /** Required by the Sign in with ChatGPT guidelines whenever a request uses the plan. */
 function planNote(/** @type {import("./settings.js").Settings} */ settings) {
@@ -292,7 +466,7 @@ async function flagUnsupportedPage(tabId) {
   await chrome.action.setTitle({ tabId, title: "Nibly can't run on this page (it's protected by the browser)." });
   setTimeout(() => {
     chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
-    chrome.action.setTitle({ tabId, title: "Nibly settings" }).catch(() => {});
+    chrome.action.setTitle({ tabId, title: "Nibly" }).catch(() => {});
   }, 6000);
 }
 

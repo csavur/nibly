@@ -1,0 +1,49 @@
+/* Toolbar popup layout. Theme tokens and shared components are in ../ui.css. */
+body { width: 400px; background: var(--surface); font-size: 14px; }
+
+.top { display: flex; align-items: center; gap: 8px; padding: 10px 10px 10px 14px; border-bottom: 1px solid var(--line); }
+.top img { border-radius: 6px; }
+.top h1 { margin: 0; font-size: 15px; flex: 1; }
+.icon-btn { height: 32px; width: 32px; padding: 0; }
+.icon-btn svg { width: 17px; height: 17px; }
+
+main { padding: 12px 14px 14px; display: grid; gap: 10px; }
+textarea { min-height: 112px; max-height: 260px; font-size: 14px; }
+
+.actions { display: flex; align-items: center; gap: 8px; }
+.actions .btn { height: 34px; }
+.keys { margin-left: auto; font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; }
+.keys kbd { font-size: 11px; padding: 2px 5px; }
+
+.busy { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line); }
+.busy-title { font-weight: 600; }
+.progress {
+  color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 4.5em; overflow: hidden;
+  -webkit-mask-image: linear-gradient(#000 55%, transparent); mask-image: linear-gradient(#000 55%, transparent);
+}
+.progress:empty { display: none; }
+.spinner {
+  width: 16px; height: 16px; margin-top: 2px; border-radius: 50%; flex: none;
+  border: 2px solid var(--line-strong); border-top-color: var(--accent); animation: spin 0.7s linear infinite;
+}
+
+.error { padding: 10px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--err) 35%, transparent); background: color-mix(in srgb, var(--err) 7%, var(--surface)); }
+.error p { margin: 0; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.error .row:not(:empty) { margin-top: 10px; }
+.error .btn { height: 32px; font-size: 13px; }
+
+.result { border: 1px solid var(--line); border-radius: 12px; padding: 12px; background: var(--surface-2); }
+.result-head { display: flex; align-items: center; gap: 8px; font-weight: 600; margin-bottom: 8px; }
+.result .output { max-height: 220px; overflow: auto; margin-bottom: 10px; font-size: 14px; }
+.result .btn { height: 34px; }
+.grow { flex: 1; }
+
+.note { margin: 0; font-size: 12px; color: var(--muted); }
+.note a { font-weight: 500; }
+
+.site { border-top: 1px solid var(--line); background: var(--surface-2); padding: 12px 14px; }
+.site .switch-title { font-size: 13.5px; }
+.site .hint { font-size: 12.5px; }
+.switch-row { gap: 14px; }
+
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

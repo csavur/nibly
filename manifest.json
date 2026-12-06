@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Nibly - AI Fix & Rewrite",
   "short_name": "Nibly",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Select text, right-click, and fix or rewrite it with the AI provider of your choice - cloud or local.",
   "minimum_chrome_version": "116",
   "icons": {
@@ -12,7 +12,8 @@
     "128": "icons/icon-128.png"
   },
   "action": {
-    "default_title": "Nibly settings",
+    "default_title": "Nibly",
+    "default_popup": "src/popup/popup.html",
     "default_icon": {
       "16": "icons/icon-16.png",
       "32": "icons/icon-32.png"
@@ -37,6 +38,13 @@
     "http://*/*"
   ],
   "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+N",
+        "mac": "MacCtrl+Shift+N"
+      },
+      "description": "Open Nibly to fix or rewrite text you type"
+    },
     "fix-selection": {
       "suggested_key": {
         "default": "Alt+Shift+F",

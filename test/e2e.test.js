@@ -86,11 +86,14 @@ const PAGE = `<!doctype html><meta charset="utf-8"><body>
   <div id="ce" contenteditable="true">Hi team, plese review teh doc. Bye</div>
   <p id="static">This paragraf is not editable.</p>
   <div id="gmail" contenteditable="true"><div>Hi Sam,</div><div><br></div><div>teh report is ready.</div><div>Thanks</div></div>
+  <iframe id="frame" src="/frame" width="400" height="80"></iframe>
 </body>`;
+const FRAME = `<!doctype html><meta charset="utf-8"><body><textarea id="fta" rows="2" cols="40">teh frame</textarea></body>`;
 
 before(async () => {
   server = http.createServer(async (req, res) => {
     if (req.url === "/page") return res.writeHead(200, { "content-type": "text/html" }).end(PAGE);
+    if (req.url === "/frame") return res.writeHead(200, { "content-type": "text/html" }).end(FRAME);
     let raw = "";
     for await (const c of req) raw += c;
     if (await chatgptMock(req, res, raw)) return;
@@ -135,8 +138,11 @@ before(async () => {
   );
   fs.appendFileSync(path.join(extDir, "src/background.js"), [
       'import * as __settings from "./settings.js";',
+      'import * as __sites from "./sites.js";',
       "globalThis.__runEntry = runEntry;",
+      "globalThis.__selectionFrameId = selectionFrameId;",
       "globalThis.__settings = __settings;",
+      "globalThis.__sites = __sites;",
     ].join("\n"));
 
   browser = await puppeteer.launch({ headless: true, enableExtensions: [extDir], pipe: true });
@@ -494,4 +500,148 @@ test("Sign in with ChatGPT in the settings page, then Fix bills the ChatGPT plan
   assert.equal(call.body.model, "gpt-e2e");
   assert.equal(call.body.store, false);
   assert.equal(call.body.stream, true);
+});
+
+test("A shortcut acts on the selection inside an embedded frame", async () => {
+  await configure({ provider: "custom", previewBeforeReplace: false });
+  await page.bringToFront();
+  const frame = page.frames().find((f) => f.url().endsWith("/frame"));
+  await frame.evaluate(() => {
+    const ta = document.getElementById("fta");
+    ta.value = "teh frame";
+    ta.focus();
+    ta.setSelectionRange(0, ta.value.length);
+  });
+  const frameId = await worker.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    const frameId = await globalThis.__selectionFrameId(tab.id);
+    await globalThis.__runEntry("rewrite", tab.id, frameId, "shortcut");
+    return frameId;
+  });
+  assert.notEqual(frameId, 0, "the frame with the selection is picked, not the top page");
+  await frame.waitForFunction(() => document.getElementById("fta").value === "the frame", { timeout: 3000 });
+  await page.keyboard.press("Escape");
+});
+
+test("Nibly button: shown next to a selection on a site it is turned on for, and Fix runs from it", async () => {
+  await configure({ provider: "custom", previewBeforeReplace: false });
+  const site = new URL(base).origin.replace(/:\d+$/, "");
+  await worker.evaluate((site) => globalThis.__sites.setButtonSite(site, true), site);
+  // The service worker registers the script and adds it to open tabs of the site.
+  const registered = await worker.evaluate(async () => {
+    for (let i = 0; i < 50; i++) {
+      const [s] = await chrome.scripting.getRegisteredContentScripts({ ids: ["nibly-button"] });
+      if (s) return s.matches;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return null;
+  });
+  assert.deepEqual(registered, [`${site}/*`]);
+  await page.bringToFront(); // no reload: the already open tab gets the button too
+
+  const barShown = () => page.evaluate(() => !!document.querySelector("nibly-button")?.isConnected);
+  /** Select the 7 characters before the caret with the keyboard (Shift+Left works on every platform). */
+  const selectBack = async () => {
+    await page.keyboard.down("Shift");
+    for (let i = 0; i < 7; i++) await page.keyboard.press("ArrowLeft");
+    await page.keyboard.up("Shift");
+  };
+
+  // Not for text outside text boxes.
+  const box = await (await page.$("#static")).boundingBox();
+  await page.mouse.click(box.x + 20, box.y + box.height / 2, { clickCount: 3 });
+  assert.match(await page.evaluate(() => getSelection().toString()), /not editable/);
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(await barShown(), false);
+
+  // Shown for a selection in a text box; Escape dismisses it.
+  await page.evaluate(() => {
+    const ta = document.getElementById("ta");
+    ta.value = "teh end";
+    ta.focus();
+    ta.setSelectionRange(7, 7);
+  });
+  await selectBack();
+  await page.waitForFunction(() => document.querySelector("nibly-button")?.isConnected, { timeout: 3000 });
+  await page.keyboard.press("Escape");
+  assert.equal(await barShown(), false);
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(await barShown(), false, "stays dismissed for the same selection");
+
+  // A new selection shows it again.
+  await page.keyboard.press("ArrowRight"); // collapse the selection
+  await selectBack();
+  await page.waitForFunction(() => document.querySelector("nibly-button")?.isConnected, { timeout: 3000 });
+  await page.evaluate(() => [...document.querySelector("nibly-button").shadowRoot.querySelectorAll("button")].find((b) => b.textContent === "Fix").click());
+  await page.waitForFunction(() => document.querySelector("nibly-ui")?.shadowRoot.querySelector(".review"), { timeout: 5000 });
+  assert.equal(await page.evaluate(() => !!document.querySelector("nibly-button")?.isConnected), false, "the bar hides after a click");
+  await replaceWithEnter("#ta", "the end");
+  await page.keyboard.press("Escape");
+
+  // Turning it off removes the registration.
+  await worker.evaluate((site) => globalThis.__sites.setButtonSite(site, false), site);
+  const after = await worker.evaluate(async () => {
+    for (let i = 0; i < 50; i++) {
+      const list = await chrome.scripting.getRegisteredContentScripts({ ids: ["nibly-button"] });
+      if (!list.length) return true;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return false;
+  });
+  assert.equal(after, true);
+});
+
+test("Toolbar popup: fix typed text, see the changes, and get the result back after reopening", async () => {
+  await configure({ provider: "custom" });
+  const swUrl = new URL(worker.url());
+  const popupUrl = `chrome-extension://${swUrl.host}/src/popup/popup.html`;
+  const popup = await browser.newPage();
+  await popup.goto(popupUrl);
+  await popup.waitForSelector("#text");
+  assert.equal(await popup.$eval("#siteRow", (el) => el.hidden), true, "no site switch on Nibly's own page");
+
+  await popup.click("#fix");
+  assert.match(await popup.$eval("#errorText", (el) => el.textContent), /Type or paste/);
+
+  await popup.type("#text", "teh popup works");
+  await popup.click("#fix");
+  await popup.waitForSelector("#result:not([hidden])", { timeout: 5000 });
+  assert.equal(await popup.$eval("#output ins", (el) => el.textContent), "the");
+  assert.match(await popup.$eval("#resultTitle", (el) => el.textContent), /Fixed/);
+  assert.equal(await popup.$eval("#chip", (el) => el.textContent), "1 change");
+  assert.equal(await popup.evaluate(() => document.activeElement?.id), "copy", "Copy has focus, so Enter copies");
+
+  // Closing and reopening keeps the draft and the result.
+  await popup.close();
+  const again = await browser.newPage();
+  await again.goto(popupUrl);
+  await again.waitForSelector("#result:not([hidden])", { timeout: 3000 });
+  assert.equal(await again.$eval("#text", (el) => el.value), "teh popup works");
+  assert.equal(await again.$eval("#output", (el) => el.textContent), "tehthe popup works");
+
+  // Rewrite with the keyboard; "Edit result" moves the result into the text box.
+  await again.click("#text");
+  await again.keyboard.down(process.platform === "darwin" ? "Meta" : "Control");
+  await again.keyboard.down("Shift");
+  await again.keyboard.press("Enter");
+  await again.keyboard.up("Shift");
+  await again.keyboard.up(process.platform === "darwin" ? "Meta" : "Control");
+  await again.waitForFunction(() => document.getElementById("resultTitle").textContent === "Rewritten", { timeout: 5000 });
+  assert.match(requests.at(-1).messages[0].content, /Rewrite/);
+  await again.click("#useResult");
+  assert.equal(await again.$eval("#text", (el) => el.value), "the popup works");
+  assert.equal(await again.$eval("#result", (el) => el.hidden), true);
+
+  // Errors offer the next step.
+  mode = "401";
+  try {
+    await again.click("#fix");
+    await again.waitForSelector("#error:not([hidden])", { timeout: 5000 });
+    assert.match(await again.$eval("#errorText", (el) => el.textContent), /rejected the API key/);
+    assert.deepEqual(await again.$$eval("#errorActions button", (els) => els.map((b) => b.textContent)), ["Open settings"]);
+  } finally {
+    mode = "ok";
+  }
+  await again.close();
+  await page.bringToFront();
 });

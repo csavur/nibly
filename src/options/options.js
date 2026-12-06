@@ -17,6 +17,7 @@ import {
   providersInGroup,
   saveSettings,
 } from "../settings.js";
+import { BUTTON_SITES_KEY, loadButtonSites, siteLabel } from "../sites.js";
 
 const $ = (/** @type {string} */ id) => /** @type {any} */ (document.getElementById(id));
 
@@ -51,6 +52,7 @@ async function init() {
   bindEvents();
   await renderConnection();
   renderShortcuts();
+  await renderButtonSites();
   await refreshStatus();
   autoLoadModels();
 }
@@ -124,6 +126,11 @@ function bindEvents() {
       saveNow();
     });
   }
+
+  // The popup and this page both change the Nibly button sites.
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && BUTTON_SITES_KEY in changes) renderButtonSites();
+  });
 
   // The service worker clears the session when a sign-in expires or is disconnected.
   chrome.storage.onChanged.addListener((changes, area) => {
@@ -290,12 +297,31 @@ async function readiness() {
 function renderShortcuts() {
   if (!chrome.commands) return;
   chrome.commands.getAll((commands) => {
-    for (const [cmd, el] of [["fix-selection", "kbdFix"], ["rewrite-selection", "kbdRewrite"]]) {
+    for (const [cmd, el] of [["fix-selection", "kbdFix"], ["rewrite-selection", "kbdRewrite"], ["_execute_action", "kbdPopup"]]) {
       const shortcut = commands.find((c) => c.name === cmd)?.shortcut ?? "";
       const keys = shortcut.includes("+") ? shortcut.split("+") : shortcut ? [...shortcut] : [];
       $(el).replaceChildren(...(keys.length ? keys.map((k) => Object.assign(document.createElement("kbd"), { textContent: k })) : ["Not set"]));
     }
   });
+}
+
+/** List the sites with the Nibly button on, each with Remove. */
+async function renderButtonSites() {
+  const sites = await loadButtonSites();
+  const items = sites.map((site) => {
+    const remove = Object.assign(document.createElement("button"), {
+      type: "button",
+      className: "link small",
+      textContent: "Remove",
+      onclick: () => chrome.runtime.sendMessage({ type: "buttonSite:set", site, on: false }),
+    });
+    remove.setAttribute("aria-label", `Remove the Nibly button from ${siteLabel(site)}`);
+    const li = document.createElement("li");
+    li.append(siteLabel(site), remove);
+    return li;
+  });
+  if (!items.length) items.push(Object.assign(document.createElement("li"), { className: "empty", textContent: "Not turned on for any site yet." }));
+  $("siteList").replaceChildren(...items);
 }
 
 // ---------------------------------------------------------------------------------------------
